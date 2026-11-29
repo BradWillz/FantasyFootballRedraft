@@ -1,4 +1,4 @@
-import { getAllPlayers, getDraftPicks, getLeague, getLeagueDrafts, getLeagueMatchups, getLeagueRosters, getLeagueTransactions } from "./sleeper";
+import { getAllPlayers, getDraftPicks, getLeague, getLeagueDrafts, getLeagueMatchups, getLeagueRosters, getLeagueTransactions, getLeagueUsers } from "./sleeper";
 import { hasSharedRedis, sharedCompareAndSet, sharedExistingKeys, sharedGet } from "./shared-store";
 import {
   INJURY_ID_CROSSWALK_URL, injurySourceUrl, injuryWeekObservations, parseInjuryIdCrosswalk, parseNflInjuryReports, validInjuryWeek, weeklyRosterContext,
@@ -14,6 +14,7 @@ export type InjuryWeek = {
   refreshedAt: string;
   sourceUrl: string;
   rosterIds: number[];
+  teamNames?: Record<number, string>;
   matchups: WeeklyRoster[];
   transactions: InjuryTransaction[];
   draftPicks: InjuryDraftPick[];
@@ -36,6 +37,7 @@ type WeekContext = {
   startedAt: string;
   feed: ReturnType<typeof parseNflInjuryReports>;
   rosterIds: number[];
+  teamNames: Record<number, string>;
   players: Record<string, InjuryPlayer>;
   crosswalk: ReturnType<typeof parseInjuryIdCrosswalk> | null;
   draftPicks: InjuryDraftPick[];
@@ -131,7 +133,7 @@ async function loadWeekContext(leagueId: string, season: number, currentWeek: nu
   if (league?.league_id !== leagueId || league.season !== String(season)) {
     throw new InjuryRefreshError("The Sleeper league does not match the requested season.", 400);
   }
-  const [feed, rosterResponse, draftResponse, players, crosswalk] = await Promise.all([
+  const [feed, rosterResponse, draftResponse, players, crosswalk, users] = await Promise.all([
     retrySource("nflverse injury archive", () => loadFeed(season)),
     retrySource("Sleeper rosters", () => getLeagueRosters(leagueId)),
     retrySource("Sleeper drafts", () => getLeagueDrafts(leagueId)),
@@ -144,8 +146,14 @@ async function loadWeekContext(leagueId: string, season: number, currentWeek: nu
       console.warn("[injury] ID crosswalk unavailable; using Sleeper IDs only.", error);
       return null;
     }),
+    retrySource("Sleeper league users", async () =>
+      arrayFrom<{ user_id: string; display_name?: string; metadata?: { team_name?: string } }>(await getLeagueUsers(leagueId), "users")
+    ).catch((error: unknown) => {
+      console.warn("[injury] Team names unavailable; showing roster IDs.", error);
+      return [];
+    }),
   ]);
-  const rosters: { roster_id: number; players?: string[] | null }[] = arrayFrom(rosterResponse, "rosters");
+  const rosters: { roster_id: number; owner_id?: string | null; players?: string[] | null }[] = arrayFrom(rosterResponse, "rosters");
   if (!rosters.length || rosters.some((r) => !Number.isInteger(r?.roster_id))) throw new Error("Sleeper roster IDs are unavailable.");
   const drafts: { draft_id: string; status: string; season: string }[] = arrayFrom(draftResponse, "drafts");
   const completed = drafts.filter(({ season: year, status }) => year === String(season) && status === "complete");
@@ -155,9 +163,15 @@ async function loadWeekContext(leagueId: string, season: number, currentWeek: nu
   if (!players || typeof players !== "object" || Array.isArray(players) || Object.keys(players).length === 0) {
     throw new Error("Sleeper player directory is unavailable.");
   }
+  const usersById = new Map(users.map((user) => [user.user_id, user]));
+  const teamNames = Object.fromEntries(rosters.flatMap((roster) => {
+    const user = roster.owner_id ? usersById.get(roster.owner_id) : undefined;
+    const name = user?.metadata?.team_name?.trim() || user?.display_name?.trim();
+    return name ? [[roster.roster_id, name] as const] : [];
+  }));
   return {
     startedAt, feed, rosterIds: rosters.map((r) => r.roster_id).sort((a, b) => a - b),
-    completedDrafts: completed.length, draftPicks, players, crosswalk,
+    completedDrafts: completed.length, draftPicks, players, crosswalk, teamNames,
     currentRosterPlayersByWeek: (week) => week === currentWeek ? rosters.flatMap((r) => r.players ?? []) : [],
   };
 }
@@ -181,7 +195,7 @@ export async function persistInjuryWeek(store: WeekStore, next: InjuryWeek) {
     }
     const observations = [...new Map([...(previous?.observations ?? []), ...next.latestObservations]
       .map((row) => [observationKey(row), row])).values()];
-    const merged = { ...next, observations };
+    const merged = { ...next, observations, teamNames: { ...previous?.teamNames, ...next.teamNames } };
     if (await store.compareAndSet(key, previous, merged)) return merged;
   }
   throw new InjuryRefreshError("A concurrent injury refresh is in progress. Try again.", 409);
@@ -222,7 +236,7 @@ export async function refreshInjuryWeeks(
       );
       const saved = await persistInjuryWeek(store, {
         schemaVersion: 1, leagueId, season, week, startedAt: context.startedAt, refreshedAt: new Date().toISOString(),
-        sourceUrl: injurySourceUrl(season), rosterIds: context.rosterIds, matchups: weeklyRosters,
+        sourceUrl: injurySourceUrl(season), rosterIds: context.rosterIds, teamNames: context.teamNames, matchups: weeklyRosters,
         transactions: completed, draftPicks: context.draftPicks, observations, latestObservations: observations,
         coverage: {
           candidatePlayers, unmatchedPlayers, idCrosswalk: context.crosswalk ? "available" : "unavailable",

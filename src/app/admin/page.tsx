@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { FormEvent, useEffect, useState } from "react";
 import { WHEEL_SCENARIOS, type WheelState } from "@/lib/wheel-state";
+import InjuryBackfill from "./InjuryBackfill";
 
 type NewsletterLeague = "redraft" | "dynasty";
 
@@ -252,6 +253,7 @@ export default function AdminPage() {
                   <div key={league} hidden={newsletterLeague !== league}><CommentaryPanel league={league} /></div>
                 ))}
               </section>
+              <InjuryBackfill />
               <button type="button" onClick={logout} className="tool-command tool-command--danger mt-6 px-5 py-3">Log out</button>
             </div>
           ) : (

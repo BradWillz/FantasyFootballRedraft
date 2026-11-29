@@ -2,7 +2,8 @@ import { timingSafeEqual } from "node:crypto";
 import { isAdmin } from "@/lib/admin-auth";
 import { SLEEPER_LEAGUE_ID } from "@/lib/config";
 import { validInjuryWeek } from "@/lib/injury-data";
-import { InjuryRefreshError, refreshInjuryWeeks } from "@/lib/injury-ingestion";
+import { injuryRefreshWeeks } from "@/lib/injury-history";
+import { InjuryRefreshError, listSavedInjuryWeeks, refreshInjuryWeeks } from "@/lib/injury-ingestion";
 import { getLeague, getNFLState } from "@/lib/sleeper";
 
 export const runtime = "nodejs";
@@ -42,8 +43,9 @@ export async function GET(request: Request) {
     if (league.season !== state.season || lastWeek === null) {
       return Response.json({ status: "skipped", reason: "No active NFL regular-season weeks for the configured league." });
     }
-    return refresh(SLEEPER_LEAGUE_ID, Number(league.season),
-      Array.from({ length: Math.min(lastWeek, 3) }, (_, index) => lastWeek - index), currentWeek);
+    const season = Number(league.season);
+    const savedWeeks = await listSavedInjuryWeeks(SLEEPER_LEAGUE_ID, season);
+    return refresh(SLEEPER_LEAGUE_ID, season, injuryRefreshWeeks(lastWeek, savedWeeks), currentWeek);
   });
 }
 

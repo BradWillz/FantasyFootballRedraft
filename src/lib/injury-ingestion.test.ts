@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { injuryWeekObservations, parseInjuryIdCrosswalk, parseNflInjuryReports, weeklyRosterContext } from "./injury-data";
 import { injuryWeekReport, persistInjuryWeek, readInjuryWeek, refreshInjuryWeeks, type InjuryWeek } from "./injury-ingestion";
+import { injuryHistory, injuryRefreshWeeks, ruledOutPlayers } from "./injury-history";
 
 const league = "1387824841259782144";
 const csv = [
@@ -73,6 +74,7 @@ test("refresh saves real-format source fixtures, preserves historical observatio
     if (input.endsWith("/db_playerids.csv")) return new Response("sleeper_id,gsis_id\n21,00-test");
     if (input.endsWith(`/league/${league}`)) return Response.json({ league_id: league, season: "2026" });
     if (input.endsWith("/rosters")) return Response.json([{ roster_id: 1, players: ["21"] }]);
+    if (input.endsWith("/users")) return Response.json([]);
     if (input.endsWith("/drafts")) return Response.json([{ draft_id: "draft", season: "2026", status: "complete" }]);
     if (input.endsWith("/draft/draft/picks")) return Response.json([{ player_id: "21", roster_id: 1, round: 1, draft_slot: 1, pick_no: 1 }]);
     if (input.endsWith("/players/nfl")) return Response.json(players);
@@ -92,6 +94,18 @@ test("refresh saves real-format source fixtures, preserves historical observatio
   assert.deepEqual(row.weeklyRoster, { rosterId: 1, starter: true });
   assert.equal(row.confirmedMissedGames, null);
   assert.equal(row.confirmedInGameExit, null);
+  const moved = { ...saved, week: 2, rosterIds: [1, 2], teamNames: { 1: "First Team", 2: "Second Team" },
+    matchups: [{ ...matchups[0], roster_id: 2, starters: [] }] };
+  const secondWeekOut = { ...saved.latestObservations[0], week: 2 };
+  moved.latestObservations = [secondWeekOut];
+  moved.observations = [secondWeekOut, { ...secondWeekOut, primary: "Ankle" }];
+  const history = injuryHistory([moved, saved]);
+  assert.deepEqual(history.byWeek.map(({ week, outs }) => [week, outs]), [[1, 1], [2, 1]]);
+  assert.deepEqual(history.teams.map(({ name, outs, starterOuts, top36Outs, draftExposure }) =>
+    [name, outs, starterOuts, top36Outs, draftExposure]), [["First Team", 1, 1, 1, 5], ["Second Team", 1, 0, 1, 5]]);
+  assert.equal(ruledOutPlayers([row, { ...row, status: "DOUBTFUL" }]).length, 0);
+  assert.equal(ruledOutPlayers([row, { ...row, primary: "Ankle" }]).length, 1);
+  assert.throws(() => injuryHistory([saved, { ...moved, season: 2025 }]), /single league and season/);
   assert.equal(await readInjuryWeek("1387824841259782145", 2026, 1, store), null);
   assert.equal(await readInjuryWeek(league, 2025, 1, store), null);
   assert.equal(await readInjuryWeek(league, 2026, 3, store), null);
@@ -113,4 +127,10 @@ test("refresh saves real-format source fixtures, preserves historical observatio
   feed = csv.replaceAll("2026,REG,NYJ,1", "2026,POST,NYJ,1");
   assert.equal((await refreshInjuryWeeks(league, 2026, [1], { store }))[0].status, "unavailable");
   assert.equal(await readInjuryWeek(league, 2026, 1, store), retained);
+});
+
+test("daily refresh reconciles recent weeks and backfills an older gap", () => {
+  assert.deepEqual(injuryRefreshWeeks(12, []), [12, 11, 1]);
+  assert.deepEqual(injuryRefreshWeeks(12, [12, 11, 1, 2]), [12, 11, 3]);
+  assert.deepEqual(injuryRefreshWeeks(2, []), [2, 1]);
 });

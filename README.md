@@ -87,7 +87,7 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 
 ## Injury analysis foundation
 
-The [Redraft Injury Report](https://mainleagues.net/the-redraft/injury-report) reads saved reports for the configured current Redraft league and defaults to the latest saved week. It shows weekly source designations, roster and draft context, and coverage; it does not display fictional metrics or trigger ingestion on page views.
+The [Redraft Injury Report](https://mainleagues.net/the-redraft/injury-report) reads saved reports for the configured current Redraft league and defaults to the latest saved week. Select a week to see who was ruled out and how teams rank across imported weeks up to that point. The page shows its coverage and does not trigger ingestion on page views.
 
 ### Sources and coverage
 
@@ -98,11 +98,13 @@ The [Redraft Injury Report](https://mainleagues.net/the-redraft/injury-report) r
 ### Run and inspect
 
 1. Configure the existing `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` and `KV_REST_API_TOKEN`). Use a staging Upstash database for testing; disable eviction and verify persistence, retention and backups before production use. Injury data refuses to use the application's process-local fallback.
-2. Set `CRON_SECRET` in Vercel. The schedule in `vercel.json` calls the refresh endpoint daily in the 12:00 UTC hour (12:30 on plans with exact timing), refreshing the latest three eligible weeks of the configured Redraft league to pick up late corrections. No AI or paid data API is called; provider usage is limited to the configured Vercel and Upstash plans.
-3. While signed in as an admin, `POST /api/injury-report/refresh` with JSON such as `{"season":2026,"weeks":[8,9,10]}`. For old seasons include their actual Sleeper `leagueId`; the importer validates that ID against the requested season. Backfill regular-season weeks in batches of at most three; each week is saved independently. Retry incomplete batches without duplicating observations.
+2. Set `CRON_SECRET` in Vercel. The schedule in `vercel.json` calls the refresh endpoint daily in the 12:00 UTC hour (12:30 on plans with exact timing). It refreshes the latest two eligible weeks and uses the third slot for the earliest missing week, or reconciles the third-most-recent week if there are no gaps. No AI or paid data API is called; provider usage is limited to the configured Vercel and Upstash plans.
+3. For an immediate backfill, sign in at `/admin`, enter the last week to import under **Injury report backfill**, and keep the page open until all batches finish. Admin API clients can instead `POST /api/injury-report/refresh` with JSON such as `{"season":2026,"weeks":[8,9,10]}`. For earlier seasons include the relevant Sleeper `leagueId`; the importer validates that ID against the requested season. The public page currently displays the configured season only. Each week is saved independently, and batches can be retried without duplicating observations.
 4. Inspect saved data as an admin at `GET /api/injury-report?season=2026&week=8`, with `leagueId` for a historical season. Reads do not contact upstream providers. Redis snapshots are versioned and isolated by league ID, season and week, use non-expiring keys, and use compare-and-set to prevent stale concurrent writes.
 
 ### Analytics methodology
+
+The public leaderboard counts one archived `OUT` designation per player per week and attributes it to the saved Sleeper matchup roster. Conflicting game designations without a reliable update order are excluded. It shows unique players, listed starters, top-36 pick weeks, and **draft capital exposure**: the sum of round weights for player-weeks marked `OUT` with a verified fantasy draft pick. Unresolved picks are listed separately, not treated as undrafted. These are observed designations, not confirmed games missed or points lost.
 
 The calculator accepts separately verified injury episodes, confirmed injury-related missed NFL games, in-game exits, historical ownership and fantasy draft information. It deduplicates games by player and game ID, attributes missed games to the owner at the relevant time, and counts only games in the fantasy competition window. A missing draft record is unknown, not undrafted. Draft Capital Lost weights each missed game by fantasy draft round: 5 for round 1, 4 for round 2, 3 for round 3, 2 for rounds 4–5, 1.5 for rounds 6–8, 1 for later rounds and 0.5 for undrafted players. Original Draft Investment Lost only includes games missed while the original drafting manager owned the player. These are comparative indices, not fantasy points.
 

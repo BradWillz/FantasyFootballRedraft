@@ -1,0 +1,5 @@
+{
+  "crons": [
+    { "path": "/api/injury-report/refresh", "schedule": "30 12 * * *" }
+  ]
+}

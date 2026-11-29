@@ -31,6 +31,13 @@ export default function TheRedraftPage() {
       section: "season" as const,
     },
     {
+      title: "The Injury Report",
+      description: "Weekly NFL injury reports with Redraft roster and draft context",
+      href: "/the-redraft/injury-report",
+      label: "The medical room",
+      section: "season" as const,
+    },
+    {
       title: "Player High Scores",
       description: "Best individual player performances",
       href: "/player-high-scores",

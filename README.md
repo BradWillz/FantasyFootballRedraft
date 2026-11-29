@@ -85,6 +85,31 @@ To learn more about Next.js, take a look at the following resources:
 
 You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
 
+## Injury analysis foundation
+
+The [Redraft Injury Report](https://mainleagues.net/the-redraft/injury-report) reads saved reports for the configured current Redraft league and defaults to the latest saved week. It shows weekly source designations, roster and draft context, and coverage; it does not display fictional metrics or trigger ingestion on page views.
+
+### Sources and coverage
+
+- [nflverse injury archive](https://github.com/nflverse/nflverse-data/releases/tag/injuries) (NFL weekly injury and practice reports, distributed by nflverse under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The importer accepts both historical CSV layouts and only requests regular-season rows. Feeds were observed for 2024 and 2025 and for the in-progress 2026 season; successful download does not establish full coverage for a given week. Every saved report carries its source URL and refresh timestamp.
+- [Sleeper](https://docs.sleeper.com/) supplies the league, weekly matchup rosters and starters, completed transactions, draft picks, and the player directory. Matching uses GSIS IDs rather than names, supplemented by the [DynastyProcess player ID crosswalk](https://github.com/dynastyprocess/data). Missing or conflicting IDs count against coverage. If the crosswalk is unavailable, the refresh can use Sleeper's direct IDs and marks the degraded coverage. Weekly matchup ownership is labelled as such; it does not establish ownership at NFL kickoff. A missing draft pick does not establish that the player went undrafted.
+- Reports and practices are observations, not confirmed injuries at a particular moment, verified NFL IR placements, completed-game absences, exits or recovery dates. Removed observations are retained but are no longer marked as present in the latest feed. Missing weeks remain unavailable. Ingestion does not generate verified injury episodes or calculate live impact rankings from designations alone.
+
+### Run and inspect
+
+1. Configure the existing `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` and `KV_REST_API_TOKEN`). Use a staging Upstash database for testing; disable eviction and verify persistence, retention and backups before production use. Injury data refuses to use the application's process-local fallback.
+2. Set `CRON_SECRET` in Vercel. The schedule in `vercel.json` calls the refresh endpoint daily in the 12:00 UTC hour (12:30 on plans with exact timing), refreshing the latest three eligible weeks of the configured Redraft league to pick up late corrections. No AI or paid data API is called; provider usage is limited to the configured Vercel and Upstash plans.
+3. While signed in as an admin, `POST /api/injury-report/refresh` with JSON such as `{"season":2026,"weeks":[8,9,10]}`. For old seasons include their actual Sleeper `leagueId`; the importer validates that ID against the requested season. Backfill regular-season weeks in batches of at most three; each week is saved independently. Retry incomplete batches without duplicating observations.
+4. Inspect saved data as an admin at `GET /api/injury-report?season=2026&week=8`, with `leagueId` for a historical season. Reads do not contact upstream providers. Redis snapshots are versioned and isolated by league ID, season and week, use non-expiring keys, and use compare-and-set to prevent stale concurrent writes.
+
+### Analytics methodology
+
+The calculator accepts separately verified injury episodes, confirmed injury-related missed NFL games, in-game exits, historical ownership and fantasy draft information. It deduplicates games by player and game ID, attributes missed games to the owner at the relevant time, and counts only games in the fantasy competition window. A missing draft record is unknown, not undrafted. Draft Capital Lost weights each missed game by fantasy draft round: 5 for round 1, 4 for round 2, 3 for round 3, 2 for rounds 4–5, 1.5 for rounds 6–8, 1 for later rounds and 0.5 for undrafted players. Original Draft Investment Lost only includes games missed while the original drafting manager owned the player. These are comparative indices, not fantasy points.
+
+When coverage is complete, the Injury Impact Score combines each team's games missed (50%), Draft Capital Lost (30%) and starter in-game exits (20%), each normalized against the highest league value. Zero denominators contribute zero. Incomplete coverage or unknown ownership, starter status, occurrence attribution or draft weights suppresses the score; the other observed counts are lower bounds. Coverage flags must be established by the ingestion pipeline, not inferred from empty data.
+
+Run `npm run test:injuries` for ingestion and calculation tests. The calculator stays separate from the report importer until confirmed game absences, injury exits and event-time ownership are available.
+
 ## Deploy on Vercel
 
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.

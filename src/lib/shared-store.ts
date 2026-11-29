@@ -8,6 +8,21 @@ function redisClient() {
   return url && token ? new Redis({ url, token }) : null;
 }
 
+export function hasSharedRedis() {
+  return Boolean((process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL)
+    && (process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN));
+}
+
+export async function sharedExistingKeys(keys: string[]) {
+  const redis = redisClient();
+  if (!redis) return keys.filter((key) => memoryStore.has(key));
+  if (!keys.length) return [];
+  const pipeline = redis.pipeline();
+  for (const key of keys) pipeline.exists(key);
+  const exists = await pipeline.exec<number[]>();
+  return keys.filter((_, index) => exists[index] === 1);
+}
+
 export async function sharedGet<T>(key: string): Promise<T | null> {
   const redis = redisClient();
   if (redis) return redis.get<T>(key);

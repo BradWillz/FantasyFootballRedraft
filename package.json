@@ -10,7 +10,8 @@
     "test:ladbrokes": "tsx --test src/lib/ladbrokes.test.ts",
     "test:newsletter": "tsx --test src/lib/weekly-report-analysis.test.ts",
     "test:trades": "tsx --test src/lib/trade-grading.test.ts",
-    "test:records": "tsx --test src/lib/league-records.test.ts"
+    "test:records": "tsx --test src/lib/league-records.test.ts",
+    "test:injuries": "tsx --test src/lib/injury-*.test.ts"
   },
   "dependencies": {
     "@upstash/redis": "^1.38.3",

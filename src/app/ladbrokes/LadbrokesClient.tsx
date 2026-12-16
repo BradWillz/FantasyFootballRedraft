@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import PostseasonClient from "./PostseasonClient";
 
 type Owner = {
   rosterId: number;
@@ -30,6 +31,7 @@ function MuteAvatar({ username }: { username: string }) {
 
 export default function LadbrokesClient() {
   const [activeTab, setActiveTab] = useState<"picks" | "status" | "results" | "access">("picks");
+  const [experience, setExperience] = useState<"regular" | "postseason" | null>(null);
   const [state, setState] = useState<LadbrokesState | null>(null);
   const [accessOwners, setAccessOwners] = useState<AccessOwner[]>([]);
   const [newCodes, setNewCodes] = useState<Record<number, string>>({});
@@ -137,6 +139,7 @@ export default function LadbrokesClient() {
   };
 
   if (!state) return <div className="p-8 text-center text-white/60" role={loadError ? "alert" : "status"}>{loadError || "Loading the Week's book..."}</div>;
+  if ((experience ?? (state.ended ? "postseason" : "regular")) === "postseason") return <PostseasonClient onRegularSeason={() => setExperience("regular")} />;
   const usesTiebreakers = state.week >= 3;
   const tiebreakersComplete = !usesTiebreakers || (
     highestScorerRosterId != null
@@ -176,6 +179,7 @@ export default function LadbrokesClient() {
         {state.open ? <p className="mt-2 text-emerald-100">Place your bets on this week&apos;s matchups</p> : <div className="mt-5 max-w-3xl"><p className="text-2xl font-black tracking-wide text-white sm:text-3xl">THE HOUSE IS CLOSED</p><p className="mt-2 text-emerald-100">{state.ended ? "The regular season is complete. Fourteen weeks of questionable decisions, misplaced confidence and absolutely no financial regulation. The books are closed until next season." : "The books will open when the regular season begins."}</p></div>}
       </div>
       <div className="league-tabs league-tabs__list">
+        <button onClick={() => setExperience("postseason")} className="league-tab league-tab--idle">Postseason Special</button>
         {state.open && <button onClick={() => setActiveTab("picks")} className={`league-tab ${tab === "picks" ? "league-tab--active" : "league-tab--idle"}`}>Week {state.week} Picks</button>}
         {state.open && <button onClick={() => setActiveTab("status")} className={`league-tab ${tab === "status" ? "league-tab--active" : "league-tab--idle"}`}>Lock Status</button>}
         <button onClick={() => setActiveTab("results")} className={`league-tab ${tab === "results" ? "league-tab--active" : "league-tab--idle"}`}>Results & History</button>

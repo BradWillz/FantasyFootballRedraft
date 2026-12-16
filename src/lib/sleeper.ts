@@ -53,8 +53,12 @@ export async function getWeeklyPlayerStats(season: string, week: number) {
 }
 
 // Winners bracket = playoff tree
-export async function getWinnersBracket(leagueId: string) {
-  return sleeperGet(`/league/${leagueId}/winners_bracket`);
+export async function getWinnersBracket(leagueId: string, fresh = false) {
+  return sleeperGet(`/league/${leagueId}/winners_bracket`, fresh);
+}
+
+export async function getLosersBracket(leagueId: string, fresh = false) {
+  return sleeperGet(`/league/${leagueId}/losers_bracket`, fresh);
 }
 
 // Get all drafts for a league (can have multiple drafts per league)

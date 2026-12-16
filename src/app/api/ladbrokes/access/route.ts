@@ -15,7 +15,6 @@ export async function POST(request: Request) {
   if (!(await isAdmin())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { rosterId } = await request.json();
   const context = await getLadbrokesContext();
-  if (!context.open) return NextResponse.json({ error: "Ladbrokes is closed for the season" }, { status: 423 });
   const owner = context.owners.find((item) => item.rosterId === rosterId);
   if (!owner) return NextResponse.json({ error: "Roster not found" }, { status: 404 });
   return NextResponse.json({ owner, code: await provisionAccessCode(owner, context.season) });

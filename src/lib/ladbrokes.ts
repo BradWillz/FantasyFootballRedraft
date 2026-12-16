@@ -106,7 +106,7 @@ function easternKickoffUtc(gameday: string, gametime: string) {
   return new Date(desired + (desired - represented));
 }
 
-async function getWeekLockDeadline(season: string, week: number) {
+export async function getWeekLockDeadline(season: string, week: number) {
   const response = await fetch("https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv", { next: { revalidate: 60 * 60 * 6 } });
   if (!response.ok) throw new Error("NFL schedule is unavailable");
   const games = parse(await response.text(), { columns: true, skip_empty_lines: true }) as ScheduleGame[];

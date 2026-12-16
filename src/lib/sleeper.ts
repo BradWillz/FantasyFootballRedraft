@@ -4,8 +4,8 @@ import { getDisplayName } from "./normalize-username";
 
 const BASE_URL = "https://api.sleeper.app/v1";
 
-async function sleeperGet(path: string) {
-  const res = await fetch(`${BASE_URL}${path}`);
+async function sleeperGet(path: string, fresh = false) {
+  const res = await fetch(`${BASE_URL}${path}`, fresh ? { cache: "no-store" } : undefined);
 
   if (!res.ok) {
     throw new Error(`Sleeper API error: ${res.status} ${res.statusText}`);
@@ -16,28 +16,32 @@ async function sleeperGet(path: string) {
 
 // ---------- Core league helpers ----------
 
-export async function getLeague(leagueId: string) {
-  return sleeperGet(`/league/${leagueId}`);
+export async function getLeague(leagueId: string, fresh = false) {
+  return sleeperGet(`/league/${leagueId}`, fresh);
 }
 
-export async function getLeagueRosters(leagueId: string) {
-  return sleeperGet(`/league/${leagueId}/rosters`);
+export async function getLeagueRosters(leagueId: string, fresh = false) {
+  return sleeperGet(`/league/${leagueId}/rosters`, fresh);
 }
 
-export async function getLeagueUsers(leagueId: string) {
-  return sleeperGet(`/league/${leagueId}/users`);
+export async function getLeagueUsers(leagueId: string, fresh = false) {
+  return sleeperGet(`/league/${leagueId}/users`, fresh);
 }
 
-export async function getLeagueMatchups(leagueId: string, week: number) {
-  return sleeperGet(`/league/${leagueId}/matchups/${week}`);
+export async function getLeagueMatchups(leagueId: string, week: number, fresh = false) {
+  return sleeperGet(`/league/${leagueId}/matchups/${week}`, fresh);
 }
 
 export async function getLeagueTransactions(leagueId: string, week: number) {
   return sleeperGet(`/league/${leagueId}/transactions/${week}`);
 }
 
-export async function getNFLState() {
-  return sleeperGet("/state/nfl");
+export async function getNFLState(fresh = false) {
+  return sleeperGet("/state/nfl", fresh);
+}
+
+export async function getUserLeagues(userId: string, season: string) {
+  return sleeperGet(`/user/${encodeURIComponent(userId)}/leagues/nfl/${season}`, true);
 }
 
 export async function getWeeklyPlayerProjections(season: string, week: number) {

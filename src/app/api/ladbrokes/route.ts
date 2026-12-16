@@ -4,13 +4,16 @@ import { MUTE_FIRST_PICK_WEEK, MUTE_VOTES_REQUIRED, addLadbrokesSubmission, getL
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-  const [context, session, admin] = await Promise.all([getLadbrokesContext(), getLadbrokesSession(), isAdmin()]);
+export async function GET(request?: Request) {
+  const season = request ? new URL(request.url).searchParams.get("season") ?? undefined : undefined;
+  const context = await getLadbrokesContext(season);
+  const [session, admin] = await Promise.all([getLadbrokesSession(context.season), isAdmin()]);
   const [submissions, history] = await Promise.all([
-    getLadbrokesSubmissions(context.week),
-    getLadbrokesHistory(context.lastCompletedWeek, context.owners),
+    context.open ? getLadbrokesSubmissions(context.week, context.season) : [],
+    getLadbrokesHistory(context.lastCompletedWeek, context.owners, context.leagueId, context.season),
   ]);
-  const ownSubmission = session ? submissions.find((item) => item.rosterId === session.rosterId) : null;
+  const owner = session ? context.owners.find((item) => item.rosterId === session.rosterId && item.ownerId === session.ownerId) : null;
+  const ownSubmission = owner ? submissions.find((item) => item.rosterId === owner.rosterId) : null;
   const revealedPicks = ownSubmission ? submissions.map((submission) => ({
     rosterId: submission.rosterId,
     displayName: context.owners.find((owner) => owner.rosterId === submission.rosterId)?.displayName ?? `Team ${submission.rosterId}`,
@@ -20,27 +23,35 @@ export async function GET() {
   })) : null;
   return NextResponse.json({
     week: context.week,
+    season: context.season,
+    seasons: context.seasons,
+    open: context.open,
+    ended: context.ended,
+    finalWeek: context.finalWeek,
+    seasonSettled: context.lastCompletedWeek === context.finalWeek && history.length === context.finalWeek && history.every((week) => week.settled),
     lastCompletedWeek: context.lastCompletedWeek,
     lockDeadline: context.lockDeadline,
     picksLocked: context.picksLocked,
     matchups: context.matchups,
     owners: context.owners,
-    user: session ? context.owners.find((owner) => owner.rosterId === session.rosterId) ?? null : null,
+    user: owner ?? null,
     ownSubmission: ownSubmission ?? null,
     revealedPicks,
     lockStatus: context.owners.map((owner) => ({ rosterId: owner.rosterId, displayName: owner.displayName, locked: submissions.some((item) => item.rosterId === owner.rosterId) })),
     history,
     isAdmin: admin,
-  });
+  }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: Request) {
-  const session = await getLadbrokesSession();
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const context = await getLadbrokesContext();
+  if (!context.open) return NextResponse.json({ error: "Ladbrokes is closed for the season" }, { status: 423 });
+  const session = await getLadbrokesSession(context.season);
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!context.owners.some((owner) => owner.rosterId === session.rosterId && owner.ownerId === session.ownerId)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   if (context.picksLocked) return NextResponse.json({ error: "Picks are locked for this week" }, { status: 423 });
-  const body = await request.json() as { week?: number; picks?: Record<string, number>; tiebreakers?: LadbrokesSubmission["tiebreakers"]; mutes?: number[] };
-  if (body.week !== context.week || !body.picks) return NextResponse.json({ error: "Invalid or expired week" }, { status: 400 });
+  const body = await request.json() as { season?: string; week?: number; picks?: Record<string, number>; tiebreakers?: LadbrokesSubmission["tiebreakers"]; mutes?: number[] };
+  if (body.season !== context.season || body.week !== context.week || !body.picks) return NextResponse.json({ error: "Invalid or expired season or week" }, { status: 400 });
   const valid = context.matchups.length > 0 && context.matchups.every((matchup) => {
     const pick = body.picks?.[String(matchup.id)];
     return pick === matchup.team1.rosterId || pick === matchup.team2.rosterId;
@@ -68,7 +79,7 @@ export async function POST(request: Request) {
     ...(context.week >= MUTE_FIRST_PICK_WEEK ? { mutes } : {}),
     lockedAt: new Date().toISOString(),
   };
-  if (!await addLadbrokesSubmission(context.week, submission)) return NextResponse.json({ error: "Picks are already locked" }, { status: 409 });
+  if (!await addLadbrokesSubmission(context.week, submission, context.season)) return NextResponse.json({ error: "Picks are already locked" }, { status: 409 });
   return NextResponse.json({ locked: true, ownSubmission: submission });
 }
 
@@ -80,16 +91,18 @@ export async function DELETE(request: Request) {
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
-  if (!body || typeof body !== "object" || !("week" in body) || !("rosterId" in body)
+  if (!body || typeof body !== "object" || !("season" in body) || !("week" in body) || !("rosterId" in body)
     || !Number.isInteger(body.week) || !Number.isInteger(body.rosterId)) {
     return NextResponse.json({ error: "A valid week and roster are required" }, { status: 400 });
   }
   const context = await getLadbrokesContext();
+  if (!context.open) return NextResponse.json({ error: "Ladbrokes is closed for the season" }, { status: 423 });
+  if (body.season !== context.season) return NextResponse.json({ error: "Invalid or expired season" }, { status: 400 });
   if (body.week !== context.week) return NextResponse.json({ error: "Invalid or expired week" }, { status: 400 });
   if (context.picksLocked) return NextResponse.json({ error: "Picks cannot be reset after first kickoff" }, { status: 423 });
   const owner = context.owners.find((item) => item.rosterId === body.rosterId);
   if (!owner) return NextResponse.json({ error: "Roster not found" }, { status: 404 });
-  if (!await resetLadbrokesSubmission(context.week, owner.rosterId)) {
+  if (!await resetLadbrokesSubmission(context.week, owner.rosterId, context.season)) {
     return NextResponse.json({ error: "This owner has no locked picks to reset" }, { status: 409 });
   }
   return NextResponse.json({ reset: true, week: context.week, rosterId: owner.rosterId });

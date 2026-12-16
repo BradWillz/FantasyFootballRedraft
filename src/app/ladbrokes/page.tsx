@@ -10,16 +10,6 @@ export default function LadbrokesPage() {
         </div>
 
         <div className="tool-feature">
-          <div className="tool-feature__header p-6 sm:p-8">
-            <h1 className="text-3xl sm:text-4xl font-bold text-white flex items-center gap-3">
-              <span className="text-4xl">🎰</span>
-              Ladbrokes
-            </h1>
-            <p className="text-emerald-100 mt-2">
-              Place your bets on this week's matchups
-            </p>
-          </div>
-
           <LadbrokesClient />
         </div>
       </div>

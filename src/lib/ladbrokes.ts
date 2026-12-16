@@ -1,13 +1,15 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { parse } from "csv-parse/sync";
-import { SLEEPER_LEAGUE_ID } from "./config";
+import { REDRAFT_SEASON, SLEEPER_LEAGUE_ID } from "./config";
 import { getDisplayName } from "./normalize-username";
-import { getLeague, getLeagueMatchups, getLeagueRosters, getLeagueUsers } from "./sleeper";
+import { getLeague, getLeagueMatchups, getLeagueRosters, getLeagueUsers, getNFLState, getUserLeagues } from "./sleeper";
+import { completedRecordWeeks } from "./league-records";
 import { sharedCompareAndSet, sharedGet, sharedSet } from "./shared-store";
 
 export const LADBROKES_COOKIE = "main-leagues-ladbrokes";
-const ACCESS_KEY = "redraft:2026:ladbrokes:access";
+const accessKey = (season: string) => `redraft:${season}:ladbrokes:access`;
+const defaultSeason = String(REDRAFT_SEASON);
 
 export type LadbrokesOwner = {
   rosterId: number;
@@ -36,7 +38,7 @@ export type LadbrokesSubmission = {
 export type LadbrokesWeeklyResult = {
   week: number;
   winners: Array<{ rosterId: number; displayName: string; correct: number; tiebreakCorrect: number }>;
-  standings: Array<{ rosterId: number; displayName: string; correct: number; total: number; tiebreakCorrect: number }>;
+  standings: Array<{ rosterId: number; displayName: string; correct: number; incorrect: number; total: number; tiebreakCorrect: number }>;
 };
 
 type AccessRecord = { rosterId: number; ownerId: string; codeHash: string };
@@ -44,6 +46,47 @@ type SleeperRoster = { roster_id: number; owner_id?: string };
 type SleeperUser = { user_id: string; username?: string; display_name?: string };
 type SleeperMatchup = { roster_id: number; matchup_id: number | null; points?: number | null };
 type ScheduleGame = { season: string; week: string; game_type: string; gameday: string; gametime: string };
+type LadbrokesLeague = {
+  league_id: string;
+  season: string;
+  status: string;
+  previous_league_id?: string | null;
+  settings?: { last_scored_leg?: number; leg?: number; playoff_week_start?: number };
+};
+type NFLState = { season: string; season_type: string; week?: number; leg?: number };
+
+export function ladbrokesSeasonStatus(league: LadbrokesLeague, nfl: NFLState) {
+  const playoffStart = Number(league.settings?.playoff_week_start);
+  const finalWeek = Number.isInteger(playoffStart) && playoffStart > 1 ? Math.min(14, playoffStart - 1) : 14;
+  const week = Math.max(1, Number(nfl.week) || 0, Number(nfl.leg) || 0, Number(league.settings?.leg) || 0);
+  const validWeek = Number.isInteger(nfl.week) && Number(nfl.week) >= 1 && Number(nfl.week) <= 18;
+  const open = validWeek && nfl.season === league.season && nfl.season_type === "regular"
+    && league.status === "in_season" && week <= finalWeek;
+  const lastCompletedWeek = Math.min(finalWeek, completedRecordWeeks(league, nfl));
+  const ended = Number(nfl.season) > Number(league.season)
+    || (nfl.season === league.season && (week > finalWeek || (nfl.season_type !== "regular" && lastCompletedWeek === finalWeek)));
+  return { week, finalWeek, open, ended, lastCompletedWeek };
+}
+
+async function getLadbrokesLeagues(nfl: NFLState) {
+  const anchor = await getLeague(SLEEPER_LEAGUE_ID, true) as LadbrokesLeague;
+  const leagues = [anchor];
+  let current = anchor;
+  while (Number(current.season) < Number(nfl.season)) {
+    const rosters = await getLeagueRosters(current.league_id || SLEEPER_LEAGUE_ID, true) as SleeperRoster[];
+    const ids = [...new Set(rosters.flatMap((roster) => roster.owner_id ? [roster.owner_id] : []))];
+    if (!ids.length) throw new Error("Cannot find the next Ladbrokes season without league owners");
+    const season = String(Number(current.season) + 1);
+    const lists = await Promise.all(ids.map((id) => getUserLeagues(id, season) as Promise<LadbrokesLeague[]>));
+    const matches = new Map(lists.flat().filter((league) => league.previous_league_id === current.league_id).map((league) => [league.league_id, league]));
+    if (matches.size > 1) throw new Error(`Multiple successor leagues found for ${current.season}`);
+    const next = matches.values().next().value as LadbrokesLeague | undefined;
+    if (!next) break;
+    leagues.unshift(next);
+    current = next;
+  }
+  return leagues;
+}
 
 function easternKickoffUtc(gameday: string, gametime: string) {
   const [year, month, day] = gameday.split("-").map(Number);
@@ -103,55 +146,55 @@ function readSignedSession(value?: string) {
   }
 }
 
-async function accessRecords() {
-  return (await sharedGet<AccessRecord[]>(ACCESS_KEY)) ?? [];
+async function accessRecords(season = defaultSeason) {
+  return (await sharedGet<AccessRecord[]>(accessKey(season))) ?? [];
 }
 
-export async function authenticateLadbrokesCode(code: string) {
+export async function authenticateLadbrokesCode(code: string, season = defaultSeason) {
   const codeHash = accessCodeHash(code);
-  const record = (await accessRecords()).find((item) => item.codeHash === codeHash);
+  const record = (await accessRecords(season)).find((item) => item.codeHash === codeHash);
   if (!record) return null;
   return { ...record, token: signSession(record.rosterId, record.ownerId, record.codeHash) };
 }
 
-export async function getLadbrokesSession() {
+export async function getLadbrokesSession(season = defaultSeason) {
   const signed = readSignedSession((await cookies()).get(LADBROKES_COOKIE)?.value);
   if (!signed) return null;
-  const active = (await accessRecords()).some((record) => record.rosterId === signed.rosterId && record.ownerId === signed.ownerId && record.codeHash === signed.codeHash);
+  const active = (await accessRecords(season)).some((record) => record.rosterId === signed.rosterId && record.ownerId === signed.ownerId && record.codeHash === signed.codeHash);
   return active ? signed : null;
 }
 
-export async function provisionAccessCode(owner: LadbrokesOwner) {
+export async function provisionAccessCode(owner: LadbrokesOwner, season = defaultSeason) {
   const code = `${owner.displayName.replace(/[^a-z0-9]/gi, "").slice(0, 8).toUpperCase()}-${randomBytes(6).toString("hex").toUpperCase()}`;
-  const records = await accessRecords();
+  const records = await accessRecords(season);
   const next = records.filter((record) => record.rosterId !== owner.rosterId);
   next.push({ rosterId: owner.rosterId, ownerId: owner.ownerId, codeHash: accessCodeHash(code) });
-  await sharedSet(ACCESS_KEY, next);
+  await sharedSet(accessKey(season), next);
   return code;
 }
 
-export async function revokeAccessCode(rosterId: number) {
-  await sharedSet(ACCESS_KEY, (await accessRecords()).filter((record) => record.rosterId !== rosterId));
+export async function revokeAccessCode(rosterId: number, season = defaultSeason) {
+  await sharedSet(accessKey(season), (await accessRecords(season)).filter((record) => record.rosterId !== rosterId));
 }
 
-export async function getProvisionedRosterIds() {
-  return (await accessRecords()).map((record) => record.rosterId);
+export async function getProvisionedRosterIds(season = defaultSeason) {
+  return (await accessRecords(season)).map((record) => record.rosterId);
 }
 
-export function submissionsKey(week: number) {
-  return `redraft:2026:ladbrokes:week:${week}:submissions`;
+export function submissionsKey(week: number, season = defaultSeason) {
+  return `redraft:${season}:ladbrokes:week:${week}:submissions`;
 }
 
-export async function getLadbrokesSubmissions(week: number) {
-  return (await sharedGet<LadbrokesSubmission[]>(submissionsKey(week))) ?? [];
+export async function getLadbrokesSubmissions(week: number, season = defaultSeason) {
+  return (await sharedGet<LadbrokesSubmission[]>(submissionsKey(week, season))) ?? [];
 }
 
 export async function saveLadbrokesSubmissions(week: number, submissions: LadbrokesSubmission[]) {
   await sharedSet(submissionsKey(week), submissions);
 }
 
-async function updateLadbrokesSubmission(week: number, rosterId: number, submission: LadbrokesSubmission | null) {
-  const key = submissionsKey(week);
+async function updateLadbrokesSubmission(week: number, rosterId: number, submission: LadbrokesSubmission | null, season: string) {
+  const key = submissionsKey(week, season);
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const stored = await sharedGet<LadbrokesSubmission[]>(key);
     const submissions = stored ?? [];
@@ -166,12 +209,12 @@ async function updateLadbrokesSubmission(week: number, rosterId: number, submiss
   throw new Error("Ladbrokes picks changed repeatedly. Please try again.");
 }
 
-export async function addLadbrokesSubmission(week: number, submission: LadbrokesSubmission) {
-  return updateLadbrokesSubmission(week, submission.rosterId, submission);
+export async function addLadbrokesSubmission(week: number, submission: LadbrokesSubmission, season = defaultSeason) {
+  return updateLadbrokesSubmission(week, submission.rosterId, submission, season);
 }
 
-export async function resetLadbrokesSubmission(week: number, rosterId: number) {
-  return updateLadbrokesSubmission(week, rosterId, null);
+export async function resetLadbrokesSubmission(week: number, rosterId: number, season = defaultSeason) {
+  return updateLadbrokesSubmission(week, rosterId, null, season);
 }
 
 export const MUTE_VOTES_REQUIRED = 3;
@@ -185,10 +228,10 @@ export type MuteTally = {
 };
 
 // Votes cast while picking week N+1 are about week N, so they are credited to week N.
-export async function getMuteTally(throughWeek: number): Promise<MuteTally> {
-  const weeks = Array.from({ length: Math.max(0, throughWeek - MUTE_FIRST_PICK_WEEK + 2) }, (_, index) => index + MUTE_FIRST_PICK_WEEK - 1);
-  const perWeek = await Promise.all(weeks.map(async (week) => ({ week, submissions: await getLadbrokesSubmissions(week + 1) })));
-  const season = new Map<number, number>();
+export async function getMuteTally(throughWeek: number, season = defaultSeason, finalWeek = 14): Promise<MuteTally> {
+  const weeks = Array.from({ length: Math.max(0, Math.min(throughWeek, finalWeek - 1) - MUTE_FIRST_PICK_WEEK + 2) }, (_, index) => index + MUTE_FIRST_PICK_WEEK - 1);
+  const perWeek = await Promise.all(weeks.map(async (week) => ({ week, submissions: await getLadbrokesSubmissions(week + 1, season) })));
+  const seasonVotes = new Map<number, number>();
   const weekly = new Map<number, number>();
   let voters = 0;
   for (const { week, submissions } of perWeek) {
@@ -196,13 +239,13 @@ export async function getMuteTally(throughWeek: number): Promise<MuteTally> {
       if (!submission.mutes?.length) continue;
       if (week === throughWeek) voters += 1;
       for (const rosterId of submission.mutes) {
-        season.set(rosterId, (season.get(rosterId) ?? 0) + 1);
+        seasonVotes.set(rosterId, (seasonVotes.get(rosterId) ?? 0) + 1);
         if (week === throughWeek) weekly.set(rosterId, (weekly.get(rosterId) ?? 0) + 1);
       }
     }
   }
   const toList = (map: Map<number, number>) => Array.from(map, ([rosterId, votes]) => ({ rosterId, votes })).sort((a, b) => b.votes - a.votes || a.rosterId - b.rosterId);
-  return { week: throughWeek, weekly: toList(weekly), season: toList(season), voters };
+  return { week: throughWeek, weekly: toList(weekly), season: toList(seasonVotes), voters };
 }
 
 function buildMatchups(rawMatchups: SleeperMatchup[], owners: LadbrokesOwner[]) {
@@ -244,6 +287,7 @@ export function scoreLadbrokesWeek(week: number, rawMatchups: SleeperMatchup[], 
     rosterId: submission.rosterId,
     displayName: ownersByRoster.get(submission.rosterId)?.displayName ?? `Team ${submission.rosterId}`,
     correct: Array.from(winnersByMatchup).filter(([matchupId, winner]) => winner != null && submission.picks[String(matchupId)] === winner).length,
+    incorrect: Array.from(winnersByMatchup).filter(([matchupId, winner]) => winner != null && submission.picks[String(matchupId)] != null && submission.picks[String(matchupId)] !== winner).length,
     total: winnersByMatchup.size,
     tiebreakCorrect: week >= 3 && submission.tiebreakers
       ? Number(highestScorers.has(submission.tiebreakers.highestScorerRosterId)) + Number(lowestScorers.has(submission.tiebreakers.lowestScorerRosterId))
@@ -260,27 +304,37 @@ export function scoreLadbrokesWeek(week: number, rawMatchups: SleeperMatchup[], 
   };
 }
 
-export async function getLadbrokesHistory(lastCompletedWeek: number, owners: LadbrokesOwner[]) {
+export async function getLadbrokesHistory(lastCompletedWeek: number, owners: LadbrokesOwner[], leagueId = SLEEPER_LEAGUE_ID, season = defaultSeason) {
   const weeks = Array.from({ length: lastCompletedWeek }, (_, index) => index + 1);
   const history = await Promise.all(weeks.map(async (week) => {
     const [matchups, submissions] = await Promise.all([
-      getLeagueMatchups(SLEEPER_LEAGUE_ID, week) as Promise<SleeperMatchup[]>,
-      getLadbrokesSubmissions(week),
+      getLeagueMatchups(leagueId, week, true) as Promise<SleeperMatchup[]>,
+      getLadbrokesSubmissions(week, season),
     ]);
-    return scoreLadbrokesWeek(week, matchups, submissions, owners);
+    const groups = new Map<number, SleeperMatchup[]>();
+    for (const matchup of matchups) {
+      if (matchup.matchup_id != null) groups.set(matchup.matchup_id, [...(groups.get(matchup.matchup_id) ?? []), matchup]);
+    }
+    const rosterIds = new Set(matchups.map((matchup) => matchup.roster_id));
+    const settled = groups.size > 0 && owners.every((owner) => rosterIds.has(owner.rosterId)) && [...groups.values()].every((pair) =>
+      pair.length === 2 && pair.every((team) => typeof team.points === "number" && Number.isFinite(team.points)));
+    return { ...scoreLadbrokesWeek(week, matchups, submissions, owners), settled };
   }));
   return history.reverse();
 }
 
-export async function getLadbrokesContext() {
-  const league = await getLeague(SLEEPER_LEAGUE_ID);
-  const lastCompletedWeek = Number(league.settings?.last_scored_leg ?? 0);
-  const week = Math.max(1, lastCompletedWeek + 1);
+export async function getLadbrokesContext(selectedSeason?: string) {
+  const nfl = await getNFLState(true) as NFLState;
+  const leagues = await getLadbrokesLeagues(nfl);
+  const league = selectedSeason ? leagues.find((item) => item.season === selectedSeason) : leagues[0];
+  if (!league) throw new Error("Ladbrokes season not found");
+  const status = ladbrokesSeasonStatus(league, nfl);
+  const open = league.league_id === leagues[0].league_id && status.open;
   const [rawRosters, rawUsers, rawMatchups, lockDeadline] = await Promise.all([
-    getLeagueRosters(SLEEPER_LEAGUE_ID),
-    getLeagueUsers(SLEEPER_LEAGUE_ID),
-    getLeagueMatchups(SLEEPER_LEAGUE_ID, week),
-    getWeekLockDeadline(String(league.season), week),
+    getLeagueRosters(league.league_id, true),
+    getLeagueUsers(league.league_id, true),
+    open ? getLeagueMatchups(league.league_id, status.week, true) : [],
+    open ? getWeekLockDeadline(league.season, status.week) : null,
   ]);
   const rosters = rawRosters as SleeperRoster[];
   const users = rawUsers as SleeperUser[];
@@ -291,5 +345,9 @@ export async function getLadbrokesContext() {
     return { rosterId: roster.roster_id, ownerId: roster.owner_id!, displayName: getDisplayName(username), username: `@${username.replace(/^@/, "")}` };
   });
   const matchups = buildMatchups(rawMatchups as SleeperMatchup[], owners);
-  return { week, lastCompletedWeek, lockDeadline: lockDeadline.toISOString(), picksLocked: Date.now() >= lockDeadline.getTime(), owners, matchups };
+  return {
+    season: league.season, leagueId: league.league_id, seasons: leagues.map((item) => item.season),
+    ...status, open, lockDeadline: lockDeadline?.toISOString() ?? null,
+    picksLocked: !open || !lockDeadline || Date.now() >= lockDeadline.getTime(), owners, matchups,
+  };
 }

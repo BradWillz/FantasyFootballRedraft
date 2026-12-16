@@ -22,6 +22,8 @@ The wheel and duck pages are public and read-only. Commissioner controls are ava
 
 To correct an individual's Ladbrokes entry, sign in at `/admin`, open **Manage Ladbrokes**, then **Lock Status**. Choose **Reset picks** beside that owner and confirm. This clears only their current-week picks, tiebreakers and mute votes; their existing access code, everyone else's entries and previous weeks remain unchanged. They should reload Ladbrokes and submit again before first kickoff. Resets are not allowed after the weekly deadline.
 
+Ladbrokes closes at the start of the league playoffs, no later than Week 15, and reopens when the next linked Sleeper league begins its regular season. The results hub includes only finalized regular-season weeks; the champion is announced after the final week settles. The table ranks weekly wins first and correct picks second, with tied leaders sharing the title. Accuracy excludes tied matchups. Seasons use separate Redis keys, retaining the existing 2026 keys; playoff entries are left untouched but excluded. A new season is discovered through Sleeper's `previous_league_id` links and the preceding league's managers, so the successor must be linked and retain at least one of those managers. Access codes are provisioned separately each season.
+
 Run `npm run test:ladbrokes` to test individual resets, permissions, deadline enforcement and concurrent submissions.
 
 Copy `.env.example` to `.env.local` and set `ADMIN_PASSWORD`. For shared persistent state, create an Upstash Redis integration in the Vercel Marketplace and provide `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. Without Redis, development uses process-local memory that resets when the server restarts.

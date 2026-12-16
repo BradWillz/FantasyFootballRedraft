@@ -2,16 +2,19 @@ import { NextResponse } from "next/server";
 import { authenticateLadbrokesCode, getLadbrokesContext, getLadbrokesSession, LADBROKES_COOKIE } from "@/lib/ladbrokes";
 
 export async function GET() {
-  const session = await getLadbrokesSession();
+  const context = await getLadbrokesContext();
+  const session = await getLadbrokesSession(context.season);
   if (!session) return NextResponse.json({ user: null });
-  const owner = (await getLadbrokesContext()).owners.find((item) => item.rosterId === session.rosterId);
+  const owner = context.owners.find((item) => item.rosterId === session.rosterId && item.ownerId === session.ownerId);
   return NextResponse.json({ user: owner ?? null });
 }
 
 export async function POST(request: Request) {
+  const context = await getLadbrokesContext();
+  if (!context.open) return NextResponse.json({ error: "Ladbrokes is closed for the season" }, { status: 423 });
   const { code } = await request.json();
   if (typeof code !== "string") return NextResponse.json({ error: "Invalid access code" }, { status: 400 });
-  const session = await authenticateLadbrokesCode(code);
+  const session = await authenticateLadbrokesCode(code, context.season);
   if (!session?.token) return NextResponse.json({ error: "Invalid access code" }, { status: 401 });
   const response = NextResponse.json({ authenticated: true });
   response.cookies.set(LADBROKES_COOKIE, session.token, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", path: "/", maxAge: 60 * 60 * 24 * 90 });

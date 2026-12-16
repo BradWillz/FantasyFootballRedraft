@@ -203,9 +203,9 @@ type PublishedLadbrokesState = {
 };
 
 
-async function getPublishedLadbrokesWeek(week: number) {
+async function getPublishedLadbrokesWeek(week: number, season: string) {
   try {
-    const response = await fetch("https://ffredraft.vercel.app/api/ladbrokes", { next: { revalidate: 300 } });
+    const response = await fetch(`https://ffredraft.vercel.app/api/ladbrokes?season=${encodeURIComponent(season)}`, { next: { revalidate: 300 } });
     if (!response.ok) return null;
     const state = await response.json() as PublishedLadbrokesState;
     return state.history?.find((result) => result.week === week) ?? null;
@@ -302,7 +302,7 @@ export async function getWeeklyReport(week: number, reportLeague: ReportLeague =
     getWeeklyPlayerProjections(league.season, week),
     sideGames ? getWheelState() : null,
     sideGames ? getPowerState() : null,
-    sideGames ? getLadbrokesSubmissions(week) : [],
+    sideGames && week <= Math.min(14, (league.settings?.playoff_week_start ?? 15) - 1) ? getLadbrokesSubmissions(week, league.season) : [],
     getLeagueTransactions(leagueId, week)
       .then((result) => Array.isArray(result) ? result as WeeklyTransaction[] : null)
       .catch(() => null),
@@ -513,10 +513,11 @@ export async function getWeeklyReport(week: number, reportLeague: ReportLeague =
   const powerHolder = powerState?.history.find((entry) => entry.week === week);
   const owners = teams.map((team) => ({ rosterId: team.rosterId, ownerId: "", displayName: team.name, username: `@${team.username}` }));
   const ladbrokes = scoreLadbrokesWeek(week, matchups, submissions, owners);
-  const publishedLadbrokes = sideGames && submissions.length === 0 ? await getPublishedLadbrokesWeek(week) : null;
+  const isLadbrokesWeek = week <= Math.min(14, (league.settings?.playoff_week_start ?? 15) - 1);
+  const publishedLadbrokes = sideGames && isLadbrokesWeek && submissions.length === 0 ? await getPublishedLadbrokesWeek(week, league.season) : null;
   const ladbrokesWinners = publishedLadbrokes?.winners ?? ladbrokes.winners;
   const ladbrokesTotal = publishedLadbrokes?.standings[0]?.total ?? ladbrokes.standings[0]?.total ?? reportMatchups.length;
-  const muteTally = sideGames && week >= 5 ? await getMuteTally(week) : { weekly: [], season: [], voters: 0 };
+  const muteTally = sideGames && week >= 5 ? await getMuteTally(week, league.season, Math.min(14, (league.settings?.playoff_week_start ?? 15) - 1)) : { weekly: [], season: [], voters: 0 };
   const withIdentity = (entries: Array<{ rosterId: number; votes: number }>) => entries.flatMap((entry) => {
     const identity = rosterNames.get(entry.rosterId);
     return identity ? [{ rosterId: entry.rosterId, name: identity.name, username: identity.username, votes: entry.votes }] : [];
